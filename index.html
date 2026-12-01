@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Ride Service</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; max-width: 800px; margin: auto; }
+        .box { border: 1px solid #ccc; padding: 15px; margin-bottom: 15px; border-radius: 5px; }
+        input, button, select { padding: 5px; margin: 5px 0; }
+        .hidden { display: none; }
+        #sse-log { background: #f4f4f4; padding: 10px; height: 150px; overflow-y: scroll; font-family: monospace; font-size: 12px;}
+    </style>
+</head>
+<body>
+    <h1>Сервис заказа поездок</h1>
+    
+    <!-- Авторизация -->
+    <div id="auth-section" class="box">
+        <h2>Вход / Регистрация</h2>
+        <input type="text" id="reg-user" placeholder="Логин">
+        <input type="password" id="reg-pass" placeholder="Пароль">
+        <select id="reg-role">
+            <option value="passenger">Пассажир</option>
+            <option value="driver">Водитель</option>
+        </select>
+        <button onclick="register()">Регистрация</button>
+        <hr>
+        <input type="text" id="log-user" placeholder="Логин">
+        <input type="password" id="log-pass" placeholder="Пароль">
+        <button onclick="login()">Войти</button>
+    </div>
+
+    <!-- Рабочая зона -->
+    <div id="main-section" class="hidden">
+        <div class="box">
+            <h2>Вы вошли как: <span id="current-user"></span></h2>
+            <button onclick="logout()">Выйти</button>
+        </div>
+
+        <div class="box" id="passenger-section">
+            <h2>Панель пассажира</h2>
+            <input type="text" id="order-from" placeholder="Откуда">
+            <input type="text" id="order-to" placeholder="Куда">
+            <input type="number" id="order-price" placeholder="Цена">
+            <button onclick="createOrder()">Создать заказ</button>
+            <div id="my-orders"></div>
+        </div>
+
+        <div class="box" id="driver-section">
+            <h2>Панель водителя</h2>
+            <p>Слушаем новые заказы в реальном времени...</p>
+            <div id="available-orders"></div>
+        </div>
+
+        <div class="box">
+            <h2>Лог событий (SSE)</h2>
+            <div id="sse-log"></div>
+        </div>
+    </div>
+
+    <script>
+        let token = localStorage.getItem("token");
+        let currentRole = "";
+        let evtSource = null;
+
+        function api(endpoint, method = "GET", body = null) {
+            const headers = {};
+            if (token) headers["Authorization"] = `Bearer ${token}`;
+            if (body) headers["Content-Type"] = "application/json";
+            
+            return fetch(endpoint, { method, headers, body: body ? JSON.stringify(body) : null })
+                .then(async res => {
+                    if (res.status === 401) { logout(); throw new Error("Unauthorized"); }
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.detail || "Error");
+                    return data;
+                });
+        }
+
+        function register() {
+            api("/auth/register", "POST", {
+                username: document.getElementById("reg-user").value,
+                password: document.getElementById("reg-pass").value,
+                role: document.getElementById("reg-role").value
+            }).then(() => alert("Успешная регистрация! Теперь войдите."))
+              .catch(e => alert(e.message));
+        }
+
+        function login() {
+            api("/auth/login", "POST", {
+                username: document.getElementById("log-user").value,
+                password: document.getElementById("log-pass").value
+            }).then(data => {
+                token = data.access_token;
+                localStorage.setItem("token", token);
+                checkUser();
+            }).catch(e => alert(e.message));
+        }
+
+        function logout() {
+            token = null;
+            localStorage.removeItem("token");
+            if (evtSource) evtSource.close();
+            document.getElementById("auth-section").classList.remove("hidden");
+            document.getElementById("main-section").classList.add("hidden");
+        }
+
+        function checkUser() {
+            if (!token) return logout();
+            api("/auth/me").then(user => {
+                currentRole = user.role;
+                document.getElementById("current-user").innerText = `${user.username} (${user.role})`;
+                document.getElementById("auth-section").classList.add("hidden");
+                document.getElementById("main-section").classList.remove("hidden");
+                
+                if (currentRole === "passenger") {
+                    document.getElementById("passenger-section").style.display = "block";
+                    document.getElementById("driver-section").style.display = "none";
+                    loadMyOrders();
+                } else {
+                    document.getElementById("passenger-section").style.display = "none";
+                    document.getElementById("driver-section").style.display = "block";
+                }
+                connectSSE();
+            }).catch(() => logout());
+        }
+
+        function connectSSE() {
+            if (evtSource) evtSource.close();
+            evtSource = new EventSource(`/sse?token=${token}`);
+            evtSource.onmessage = (e) => {
+                const log = document.getElementById("sse-log");
+                log.innerHTML += `<div>[SSE] ${e.data}</div>`;
+                log.scrollTop = log.scrollHeight;
+            };
+        }
+
+        function createOrder() {
+            api("/orders", "POST", {
+                pickup: document.getElementById("order-from").value,
+                dropoff: document.getElementById("order-to").value,
+                price: parseFloat(document.getElementById("order-price").value)
+            }).then(() => loadMyOrders()).catch(e => alert(e.message));
+        }
+
+        function loadMyOrders() {
+            api("/orders/my").then(orders => {
+                const html = orders.map(o => `<div>#${o.id} ${o.pickup} -> ${o.dropoff} (${o.price} руб) [${o.status}]</div>`).join("");
+                document.getElementById("my-orders").innerHTML = html;
+            }).catch(console.error);
+        }
+
+        // Инициализация при загрузке
+        if (token) checkUser();
+    </script>
+</body>
+</html>
